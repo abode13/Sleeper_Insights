@@ -466,7 +466,8 @@ def injury_luck(data: LeagueData, avail: pd.DataFrame,
     lineup without them. Everyone is valued at his season average of actual points per
     game played (no projections), leaving out the games he got hurt in (the last game
     before each absence): he often left those early, which would understate him, most of
-    all after an early season-ending injury. Both lineups draw from the roster players who
+    all after an early season-ending injury. They are only left out if at least two other
+    games remain; with one other game, that game counts twice instead. Both lineups draw from the roster players who
     actually played that week plus replacement-level waiver pickups (as in `bye_luck`).
 
     Without nflverse data for a player, every missed game counts as an injury.
@@ -552,12 +553,20 @@ def injury_luck(data: LeagueData, avail: pd.DataFrame,
                     last_played = week
 
     # -- lineup points lost ------------------------------------------------------------
-    values = player_values(data)
+    values = player_values(data).copy()
     if hurt_games:
-        # Average without the games he got hurt in; if that was his only game, keep it
+        # Average without the games he got hurt in, if at least two other games remain.
+        # With one other game, that game counts twice and the hurt games once, so a single
+        # game does not become the whole average. With none, the plain average stays.
         done = ps[ps.week < data.current_week]
         hurt = pd.MultiIndex.from_arrays([done.player_id, done.week]).isin(list(hurt_games))
-        values = done[~hurt].groupby("player_id").points.mean().combine_first(values)
+        other = done[~hurt].groupby("player_id").points.agg(["sum", "size"])
+        for pid, h in done[hurt].groupby("player_id").points.agg(["sum", "size"]).iterrows():
+            n = int(other["size"].get(pid, 0))
+            if n >= 2:
+                values[pid] = other["sum"][pid] / n
+            elif n == 1:
+                values[pid] = (2 * other["sum"][pid] + h["sum"]) / (2 + h["size"])
     slots = starting_slots(data)
     repl = replacement_values(data, values)
     waiver = [(f"waiver:{pos}:{i}", [pos], v) for pos, v in repl.items()
