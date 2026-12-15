@@ -17,6 +17,21 @@ st.markdown(
     "**waiver pickup** at replacement level steps in, so a hurt backup costs nothing and a "
     "hurt star costs the gap to whoever replaces him."
 )
+with st.expander("How points lost are calculated"):
+    st.markdown(
+        "For every team and week:\n"
+        "1. Take the players who count as out for this team that week.\n"
+        "2. Take the rest of that week's roster, but only the players who **actually played** "
+        "(nobody on bye, hurt or inactive), plus waiver pickups at replacement level.\n"
+        "3. Value every player at his **season average of real points per game played** in "
+        "this league's scoring. No projections are used, and not the points of that one week.\n"
+        "4. Build the best lineup from step 2 **plus** the injured players, and the best "
+        "lineup from step 2 alone. The difference is the points lost.\n\n"
+        "So the loss is the gap between the injured player and whoever takes his lineup "
+        "spot: a bench player, or a waiver pickup if the bench is empty at that position. "
+        "A player counts as out from the first game he misses hurt until he plays again "
+        "(byes excluded)."
+    )
 if not data.has_nfl_stats:
     st.info("This page needs Sleeper's NFL player stats, which are unavailable right now.")
     st.stop()
@@ -97,26 +112,39 @@ def status(s) -> str:
     return text
 
 
-table = rows.sort_values(["pts_lost", "games"], ascending=False).assign(
+# Teams in the order of the overview, each team's costliest injuries first
+team_order = {team: i for i, team in enumerate(summary.team)}
+table = rows.assign(_team=rows.team.map(team_order)).sort_values(
+    ["_team", "pts_lost", "games"], ascending=[True, False, False]).assign(
     missed=lambda d: [f"W{a}" if a == b else f"W{a}–W{b}"
                       for a, b in zip(d.first_missed, d.last_missed)],
     status=lambda d: [status(s) for s in d.itertuples()],
     hurt=lambda d: "W" + d.hurt_week.astype(int).astype(str),
 )
+drafted = "price" if rows.price.notna().any() else "pick"  # auction leagues show the price
 st.dataframe(
     table[(["team"] if rid is None else [])
-          + ["name", "pos", "nfl_team", "injury", "hurt", "missed", "games", "status", "avg",
-             "pts_lost"]],
+          + ["name", "pos", "nfl_team", drafted, "injury", "hurt", "missed", "games", "status",
+             "avg", "pts_lost"]],
     hide_index=True, width="stretch",
     column_config={
         "team": "Team", "name": "Player", "pos": "Pos", "nfl_team": "NFL",
+        "pick": st.column_config.NumberColumn(
+            "Pick", format="%.2f",
+            help="Where he went in this league's draft: round.pick (3.07 = round 3, pick 7). "
+                 "Empty = not drafted (waiver pickup)."),
+        "price": st.column_config.NumberColumn(
+            "Price", format="$%d", help="Auction price in this league's draft. Empty = not "
+                                        "drafted (waiver pickup)."),
         "injury": "Injury",
         "hurt": st.column_config.TextColumn(
             "Hurt", help="The last game he played before the absence; the team that had him "
                          "then is charged"),
-        "missed": "Missed",
+        "missed": st.column_config.TextColumn(
+            "Missed", help="First to last week he was out"),
         "games": st.column_config.NumberColumn(
-            "Games", help="Games missed hurt (byes, suspensions and healthy scratches excluded)"),
+            "Games", help="Games missed from the first one he missed hurt until he played "
+                          "again (byes excluded), in weeks this team had a matchup"),
         "status": st.column_config.TextColumn(
             "Status", help="\"Off roster\" = dropped or traded that week; the injury still "
                            "counts for this team"),

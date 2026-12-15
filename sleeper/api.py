@@ -46,6 +46,23 @@ def matchups_many(league_id: str, weeks: tuple[int, ...]) -> dict[int, list[dict
         return dict(zip(weeks, results))
 
 
+@st.cache_data(ttl=3600, show_spinner=False)
+def draft_picks(league_id: str) -> list[dict]:
+    """Every pick of the league's draft(s), newest draft first: player_id, roster_id,
+    round, pick_no (overall), teams (per round) and amount (auction price, else None)."""
+    out = []
+    for d in _get(f"/league/{league_id}/drafts") or []:
+        teams = int((d.get("settings") or {}).get("teams") or 0)
+        for p in _get(f"/draft/{d['draft_id']}/picks") or []:
+            out.append({
+                "player_id": p.get("player_id"), "roster_id": p.get("roster_id"),
+                "round": p.get("round"), "pick_no": p.get("pick_no"), "teams": teams,
+                "draft_slot": p.get("draft_slot"),
+                "amount": (p.get("metadata") or {}).get("amount"),
+            })
+    return out
+
+
 @st.cache_data(ttl=3600, show_spinner="Loading NFL player stats…")
 def weekly_stats(season: int, weeks: tuple[int, ...],
                  stat_keys: tuple[str, ...]) -> dict[int, dict[str, dict]]:

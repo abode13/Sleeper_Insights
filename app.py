@@ -57,7 +57,7 @@ with st.sidebar:
         # Keep the 24h player database cache; Sleeper asks not to refetch it often
         for fn in (load_league, api.nfl_state, api.league, api.users, api.rosters,
                    api.matchups_many, api.weekly_stats, api.projections, api.fantasypros,
-                   injuries.availability):
+                   api.draft_picks, injuries.availability):
             fn.clear()
         st.rerun()
     private.unlock_widget()

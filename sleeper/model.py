@@ -34,6 +34,9 @@ class LeagueData:
     # week, player_id, points, played. Empty if Sleeper's stats endpoint failed.
     player_stats: pd.DataFrame = field(default_factory=pd.DataFrame)
     scoring: dict = field(default_factory=dict)  # stat key -> points per unit (non-zero only)
+    # player_id -> {"pick": round.pick (3.07), "pick_no": overall, "round", "roster_id",
+    # "price": auction price or None}. Empty if the draft couldn't be loaded.
+    draft: dict = field(default_factory=dict)
 
     @property
     def has_nfl_stats(self) -> bool:
@@ -123,6 +126,25 @@ def _divisions(lg: dict) -> dict[int, dict]:
     return {d: {"name": meta.get(f"division_{d}") or f"Division {d}",
                 "avatar": meta.get(f"division_{d}_avatar")}
             for d in range(1, n + 1)}
+
+
+def _draft(league_id: str) -> dict[str, dict]:
+    """Where each player went in the league's draft (optional: {} on any failure)."""
+    try:
+        picks = api.draft_picks(league_id)
+    except Exception:
+        return {}
+    out = {}
+    for p in picks:
+        pid, rnd, no = p.get("player_id"), p.get("round"), p.get("pick_no")
+        if not pid or pid in out or not rnd or not no:  # newest draft wins
+            continue
+        in_round = (no - 1) % p["teams"] + 1 if p.get("teams") else p.get("draft_slot") or 0
+        price = p.get("amount")
+        out[pid] = {"pick": rnd + in_round / 100, "pick_no": int(no), "round": int(rnd),
+                    "roster_id": p.get("roster_id"),
+                    "price": float(price) if price not in (None, "") else None}
+    return out
 
 
 def _points(m: dict) -> float:
@@ -225,4 +247,5 @@ def load_league(league_id: str) -> LeagueData:
         divisions=_divisions(lg),
         player_stats=_player_stats(season, current_week, lg.get("scoring_settings") or {}),
         scoring=_scoring(lg.get("scoring_settings") or {}),
+        draft=_draft(league_id),
     )
