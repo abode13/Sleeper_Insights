@@ -35,7 +35,8 @@ class LeagueData:
     player_stats: pd.DataFrame = field(default_factory=pd.DataFrame)
     scoring: dict = field(default_factory=dict)  # stat key -> points per unit (non-zero only)
     # player_id -> {"pick": round.pick (3.07), "pick_no": overall, "round", "roster_id",
-    # "price": auction price or None}. Empty if the draft couldn't be loaded.
+    # "price": auction price or None, "value": draft capital 0-100}. Empty if the draft
+    # couldn't be loaded.
     draft: dict = field(default_factory=dict)
 
     @property
@@ -128,22 +129,37 @@ def _divisions(lg: dict) -> dict[int, dict]:
             for d in range(1, n + 1)}
 
 
+# Draft capital of a pick: 100 for the first overall, halving every this many rounds
+# (round 4 = 50, round 7 = 25, round 13 = 6). Roughly how fast points over waiver level
+# fall off by round in a 12-team league.
+PICK_HALF_LIFE_ROUNDS = 3
+
+
 def _draft(league_id: str) -> dict[str, dict]:
-    """Where each player went in the league's draft (optional: {} on any failure)."""
+    """Where each player went in the league's draft (optional: {} on any failure).
+
+    `value` is the pick's draft capital on a 0-100 scale: by pick number in a snake
+    draft, by share of the highest price in an auction.
+    """
     try:
         picks = api.draft_picks(league_id)
     except Exception:
         return {}
+    prices = [float(p["amount"]) for p in picks if p.get("amount") not in (None, "")]
+    top_price = max(prices, default=0)
     out = {}
     for p in picks:
         pid, rnd, no = p.get("player_id"), p.get("round"), p.get("pick_no")
         if not pid or pid in out or not rnd or not no:  # newest draft wins
             continue
         in_round = (no - 1) % p["teams"] + 1 if p.get("teams") else p.get("draft_slot") or 0
-        price = p.get("amount")
+        price = float(p["amount"]) if p.get("amount") not in (None, "") else None
+        if price is not None and top_price:
+            value = 100 * price / top_price
+        else:
+            value = 100 * 0.5 ** ((no - 1) / (PICK_HALF_LIFE_ROUNDS * (p.get("teams") or 12)))
         out[pid] = {"pick": rnd + in_round / 100, "pick_no": int(no), "round": int(rnd),
-                    "roster_id": p.get("roster_id"),
-                    "price": float(price) if price not in (None, "") else None}
+                    "roster_id": p.get("roster_id"), "price": price, "value": value}
     return out
 
 

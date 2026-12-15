@@ -445,7 +445,7 @@ def bye_breakdown(weekly: pd.DataFrame) -> pd.DataFrame:
 
 STINT_COLUMNS = ["roster_id", "team", "player_id", "name", "pos", "nfl_team", "injury",
                  "hurt_week", "first_missed", "last_missed", "games", "ongoing", "left_week",
-                 "avg", "pts_lost", "pick", "pick_no", "price"]
+                 "avg", "pts_lost", "pick", "pick_no", "price", "draft_value", "draft_cost"]
 INJURY_WEEK_COLUMNS = ["week", "roster_id", "team", "regular", "out_count", "out_value",
                        "impact"]
 
@@ -458,8 +458,9 @@ def injury_luck(data: LeagueData, avail: pd.DataFrame,
     misses hurt until he plays again or is a healthy scratch; every game in between counts
     as missed (byes excluded), whatever list he is on by then. It is charged to the team
     that had him in the last game he played before it, and stays with that team even if he
-    is dropped. So a player picked up already hurt, or one who has not played yet this
-    season (hurt before week 1), is charged to nobody.
+    is dropped. So a player picked up already hurt is charged to nobody. A player who is
+    out before his first game of the season (`hurt_week` empty) is charged to the team
+    that drafted him only if the injury came late, see `preseason_owner`.
 
     Points lost per team-week = best lineup if the charged players had been healthy − best
     lineup without them. Everyone is valued at his season average of actual points per
@@ -511,6 +512,17 @@ def injury_luck(data: LeagueData, avail: pd.DataFrame,
         # Active and not on the injury report: a healthy scratch, so he is back
         return "healthy" if row is not None and row.status == "ACT" else "other"
 
+    def preseason_owner(pid, first_missed):
+        """Team charged when he is out before his first game of the season: the team that
+        drafted him and still had him in week 1, but only if he opened the season on his
+        NFL team's active roster. Then the injury came late and was a surprise; a player
+        who opens on IR or PUP was known to be hurt at the draft."""
+        row = nfl.get((pid, 1))
+        rid = data.draft.get(pid, {}).get("roster_id")
+        if first_missed != 1 or row is None or row.status == "RES" or rid is None:
+            return None
+        return rid if owner.get((1, pid)) == rid else None
+
     # -- stints ------------------------------------------------------------------------
     stints = []  # dicts: pid, rid, hurt_week, weeks (missed, with a fantasy matchup), ongoing
     for pid in rostered:
@@ -524,7 +536,8 @@ def injury_luck(data: LeagueData, avail: pd.DataFrame,
                 run["weeks"].append(week)
             elif s in ("played", "healthy", "end"):  # byes neither count nor end it
                 if run:
-                    rid = owner.get((run["hurt_week"], pid))
+                    rid = (owner.get((run["hurt_week"], pid)) if run["hurt_week"]
+                           else preseason_owner(pid, run["weeks"][0]))
                     weeks = [w for w in run["weeks"] if (w, rid) in data.week_rosters]
                     if rid is not None and weeks:
                         stints.append({**run, "rid": rid, "weeks": weeks,
@@ -573,7 +586,8 @@ def injury_luck(data: LeagueData, avail: pd.DataFrame,
         info = data.player(pid)
         labels = [nfl[(pid, w)].label for w in weeks
                   if (pid, w) in nfl and isinstance(nfl[(pid, w)].label, str)]
-        left = [w for w in roster_weeks if w > s["hurt_week"] and owner.get((w, pid)) != rid]
+        left = [w for w in roster_weeks
+                if w > (s["hurt_week"] or 0) and owner.get((w, pid)) != rid]
         if not left and data.current_week < 99 and pid not in data.current_rosters.get(rid, []):
             left = [data.current_week]
         stint_rows.append({
@@ -589,6 +603,9 @@ def injury_luck(data: LeagueData, avail: pd.DataFrame,
             "pts_lost": sum(lost.get((w, rid, pid), 0.0) for w in weeks),
             # League draft: round.pick (3.07), overall pick, auction price; empty = undrafted
             **{k: data.draft.get(pid, {}).get(k) for k in ("pick", "pick_no", "price")},
+            # Draft capital lost: the pick's value (0-100, undrafted = 0) per game missed
+            "draft_value": data.draft.get(pid, {}).get("value", 0.0),
+            "draft_cost": data.draft.get(pid, {}).get("value", 0.0) * len(weeks),
         })
     stint_df = pd.DataFrame(stint_rows, columns=STINT_COLUMNS)
     for col in ("pick", "pick_no", "price"):
@@ -597,13 +614,15 @@ def injury_luck(data: LeagueData, avail: pd.DataFrame,
 
 
 def injury_summary(stints: pd.DataFrame, weekly: pd.DataFrame) -> pd.DataFrame:
-    """Per team: injuries, games missed, players still out and lineup points lost."""
+    """Per team: injuries, games missed, players still out, lineup points lost and draft
+    capital lost (pick value x games missed)."""
     df = weekly.groupby(["roster_id", "team"]).agg(
         pts_lost=("impact", "sum"), worst_week=("impact", "max")).reset_index()
     g = stints.groupby("roster_id")
     df["injuries"] = df.roster_id.map(g.size()).fillna(0).astype(int)
     df["games"] = df.roster_id.map(g.games.sum()).fillna(0).astype(int)
     df["still_out"] = df.roster_id.map(g.ongoing.sum()).fillna(0).astype(int)
+    df["draft_cost"] = df.roster_id.map(g.draft_cost.sum()).fillna(0.0).astype(float)
     return df.sort_values(["pts_lost", "games"], ascending=False).reset_index(drop=True)
 
 

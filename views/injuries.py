@@ -10,8 +10,11 @@ st.markdown(
     "How hard did injuries hit each team? An injury counts for the team that **had the "
     "player when he got hurt** (in the last game he played), and keeps counting for every "
     "game he misses until he plays again, **even if the team drops him**. A player who was "
-    "already hurt when he was picked up, or hurt before his first game of the season, counts "
-    "for nobody.\n\n"
+    "already hurt when he was picked up counts for nobody.\n\n"
+    "A drafted player who misses the **start of the season** counts for the team that "
+    "drafted him if he opened the season on his NFL team's active roster, so the injury "
+    "came late and was a surprise. A player who opened on injured reserve or PUP was known "
+    "to be hurt at the draft and does not count.\n\n"
     "**Points lost** compares the best possible lineup if those players had been healthy "
     "(each at his season average) with the best lineup without them. A bench player or a "
     "**waiver pickup** at replacement level steps in, so a hurt backup costs nothing and a "
@@ -49,10 +52,14 @@ if weekly.empty:
     st.stop()
 summary = stats.injury_summary(stints, weekly)
 
+DRAFT_HELP = ("Draft capital lost: pick value × games missed. A pick is worth 100 for the first "
+              "overall and halves every 3 rounds (round 4 = 50, round 7 = 25, round 13 = 6); in "
+              "an auction it is the share of the highest price. Undrafted players cost 0.")
+
 # -- Season overview --------------------------------------------------------------------
 st.subheader("Season overview")
 st.dataframe(
-    summary[["team", "injuries", "games", "still_out", "pts_lost", "worst_week"]],
+    summary[["team", "injuries", "games", "still_out", "pts_lost", "worst_week", "draft_cost"]],
     hide_index=True, width="stretch", height=35 * (len(summary) + 1) + 3,
     column_config={
         "team": "Team",
@@ -67,8 +74,34 @@ st.dataframe(
             help="Lineup points lost: best lineup with the injured players healthy − without"),
         "worst_week": st.column_config.NumberColumn(
             "Worst week", format="%.1f", help="Most points lost to injuries in a single week"),
+        "draft_cost": st.column_config.NumberColumn("Draft cost", format="%.0f", help=DRAFT_HELP),
     },
 )
+
+# -- Draft cost curve -------------------------------------------------------------------
+picks = sorted(data.draft.items(), key=lambda kv: kv[1]["pick_no"])
+if picks and not any(d["price"] is not None for _, d in picks):
+    with st.expander("How draft cost is calculated"):
+        st.markdown(
+            "**Draft cost = pick value × games missed.** The pick value falls smoothly with "
+            "every single pick, not in steps per round: the first overall pick is worth 100 "
+            "and the value halves every 3 rounds. Undrafted players are worth 0."
+        )
+        first_of_round = [d for _, d in picks if round(d["pick"] % 1 * 100) == 1]
+        curve = go.Figure(go.Scatter(
+            x=[d["pick_no"] for _, d in picks], y=[d["value"] for _, d in picks],
+            customdata=[[f"{d['pick']:.2f}", data.player(pid)["name"]] for pid, d in picks],
+            mode="lines", line=dict(color=theme.HIGHLIGHT, width=2),
+            hovertemplate="Pick %{customdata[0]} · %{customdata[1]}<br>value %{y:.0f}"
+                          "<extra></extra>",
+        ))
+        curve.update_layout(
+            height=280, showlegend=False, hovermode="x",
+            xaxis=dict(title="Draft round", tickvals=[d["pick_no"] for d in first_of_round],
+                       ticktext=[str(d["round"]) for d in first_of_round]),
+            yaxis=dict(title="Pick value", range=[0, 105]),
+        )
+        st.plotly_chart(curve, width="stretch")
 
 # -- Heatmap: team x week ---------------------------------------------------------------
 st.subheader("Points lost by week")
@@ -119,13 +152,13 @@ table = rows.assign(_team=rows.team.map(team_order)).sort_values(
     missed=lambda d: [f"W{a}" if a == b else f"W{a}–W{b}"
                       for a, b in zip(d.first_missed, d.last_missed)],
     status=lambda d: [status(s) for s in d.itertuples()],
-    hurt=lambda d: "W" + d.hurt_week.astype(int).astype(str),
+    hurt=lambda d: [f"W{int(w)}" if pd.notna(w) else "Preseason" for w in d.hurt_week],
 )
 drafted = "price" if rows.price.notna().any() else "pick"  # auction leagues show the price
 st.dataframe(
     table[(["team"] if rid is None else [])
           + ["name", "pos", "nfl_team", drafted, "injury", "hurt", "missed", "games", "status",
-             "avg", "pts_lost"]],
+             "avg", "pts_lost", "draft_cost"]],
     hide_index=True, width="stretch",
     column_config={
         "team": "Team", "name": "Player", "pos": "Pos", "nfl_team": "NFL",
@@ -139,7 +172,8 @@ st.dataframe(
         "injury": "Injury",
         "hurt": st.column_config.TextColumn(
             "Hurt", help="The last game he played before the absence; the team that had him "
-                         "then is charged"),
+                         "then is charged. Preseason = out before his first game; charged "
+                         "to the team that drafted him"),
         "missed": st.column_config.TextColumn(
             "Missed", help="First to last week he was out"),
         "games": st.column_config.NumberColumn(
@@ -154,6 +188,7 @@ st.dataframe(
             "Pts lost", format="%.1f",
             help="Lineup points lost if only this player had been missing. With several "
                  "players out at once the team total can differ from the sum."),
+        "draft_cost": st.column_config.NumberColumn("Draft cost", format="%.0f", help=DRAFT_HELP),
     },
 )
 st.caption(
