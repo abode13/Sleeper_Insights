@@ -441,6 +441,161 @@ def bye_breakdown(weekly: pd.DataFrame) -> pd.DataFrame:
     return g.sort_values("lost", ascending=False).reset_index(drop=True)
 
 
+# ---------------------------------------------------------------- injury luck
+
+STINT_COLUMNS = ["roster_id", "team", "player_id", "name", "pos", "nfl_team", "injury",
+                 "hurt_week", "first_missed", "last_missed", "games", "ongoing", "left_week",
+                 "avg", "pts_lost"]
+INJURY_WEEK_COLUMNS = ["week", "roster_id", "team", "regular", "out_count", "out_value",
+                       "impact"]
+
+
+def injury_luck(data: LeagueData, avail: pd.DataFrame,
+                regular_only: bool = False) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Injuries per fantasy team: stints, games missed and lineup points lost.
+
+    `avail` is `injuries.availability(season)`. A stint runs from the first game a player
+    misses hurt until he plays again; only the weeks he is listed as hurt count as games
+    missed (not byes, suspensions or healthy scratches in between). It is charged to the
+    team that had him in the last game he played before it, and stays with that team even
+    if he is dropped. So a player picked up already hurt, or one who has not played yet
+    this season (hurt before week 1), is charged to nobody.
+
+    Points lost per team-week = best lineup if the charged players had been healthy (at
+    their season average) − best lineup without them, both from the players who actually
+    played that week plus replacement-level waiver pickups (as in `bye_luck`).
+
+    Without nflverse data for a player, every missed game counts as an injury.
+
+    Returns (one row per stint, one row per team-week).
+    """
+    last_week = min(data.current_week, 19) - 1
+    if regular_only:
+        last_week = min(last_week, data.last_regular_week)
+    empty = (pd.DataFrame(columns=STINT_COLUMNS), pd.DataFrame(columns=INJURY_WEEK_COLUMNS))
+    if not data.has_nfl_stats or last_week < 1:
+        return empty
+
+    owner = {(week, p): rid for (week, rid), pids in data.week_rosters.items()
+             if week <= last_week for p in pids}
+    roster_weeks = sorted({week for week, _ in owner})
+    if not roster_weeks:
+        return empty
+    ps = data.player_stats[data.player_stats.played]
+    played = set(zip(ps.week, ps.player_id))
+    games = schedule.team_games(data.season)
+    rostered = sorted({p for _, p in owner})
+    avail = avail[avail.player_id.isin(rostered)]
+    nfl = {(r.player_id, r.week): r for r in avail.itertuples()}
+    known = set(avail.player_id)
+    nfl_weeks = int(avail.week.max()) if len(avail) else 0
+
+    def state(pid, week):
+        if (week, pid) in played:
+            return "played"
+        info = data.player(pid)
+        if info["pos"] == "DEF":
+            return "other"
+        row = nfl.get((pid, week))
+        team = row.team if row is not None else info["team"]
+        if not team:
+            return "other"
+        no_game = (team, week) not in games if games else data.byes.get(team) == week
+        if no_game:
+            return "bye"
+        if pid not in known or week > nfl_weeks:
+            return "hurt"  # no injury data: a missed game is the best guess
+        return "hurt" if row is not None and row.hurt else "other"
+
+    # -- stints ------------------------------------------------------------------------
+    stints = []  # dicts: pid, rid, hurt_week, weeks (missed, with a fantasy matchup), ongoing
+    for pid in rostered:
+        run, last_played = None, None
+        for week in list(range(1, last_week + 1)) + [None]:
+            s = state(pid, week) if week else "end"
+            if s == "hurt":
+                run = run or {"pid": pid, "hurt_week": last_played, "weeks": []}
+                run["weeks"].append(week)
+            elif s in ("played", "end"):  # byes and other absences neither count nor end it
+                if run:
+                    rid = owner.get((run["hurt_week"], pid))
+                    weeks = [w for w in run["weeks"] if (w, rid) in data.week_rosters]
+                    if rid is not None and weeks:
+                        stints.append({**run, "rid": rid, "weeks": weeks,
+                                       "ongoing": s == "end"})
+                run = None
+                last_played = week
+
+    # -- lineup points lost ------------------------------------------------------------
+    values = player_values(data)
+    slots = starting_slots(data)
+    repl = replacement_values(data, values)
+    waiver = [(f"waiver:{pos}:{i}", [pos], v) for pos, v in repl.items()
+              for i in range(len(slots))]
+    out_by: dict[tuple, list[str]] = {}
+    for s in stints:
+        for week in s["weeks"]:
+            out_by.setdefault((week, s["rid"]), []).append(s["pid"])
+
+    def cand(pid):
+        return pid, data.player(pid)["fantasy_positions"], float(values.get(pid, 0.0))
+
+    lost = {}  # (week, rid, pid) -> points lost if only this player were missing
+    week_rows = []
+    for (week, rid), pids in sorted(data.week_rosters.items()):
+        if week > last_week:
+            continue
+        out = out_by.get((week, rid), [])
+        impact = 0.0
+        if out:
+            healthy = [cand(p) for p in pids if (week, p) in played and p not in out] + waiver
+            full, _ = optimal_lineup(healthy + [cand(p) for p in out], slots)
+            impact = full - optimal_lineup(healthy, slots)[0]
+            for p in out:
+                rest = [cand(q) for q in out if q != p]
+                lost[(week, rid, p)] = full - optimal_lineup(healthy + rest, slots)[0]
+        week_rows.append({
+            "week": week, "roster_id": rid, "team": data.team_name(rid),
+            "regular": week <= data.last_regular_week, "out_count": len(out),
+            "out_value": sum(float(values.get(p, 0.0)) for p in out), "impact": impact,
+        })
+
+    stint_rows = []
+    for s in stints:
+        pid, rid, weeks = s["pid"], s["rid"], s["weeks"]
+        info = data.player(pid)
+        labels = [nfl[(pid, w)].label for w in weeks
+                  if (pid, w) in nfl and isinstance(nfl[(pid, w)].label, str)]
+        left = [w for w in roster_weeks if w > s["hurt_week"] and owner.get((w, pid)) != rid]
+        if not left and data.current_week < 99 and pid not in data.current_rosters.get(rid, []):
+            left = [data.current_week]
+        stint_rows.append({
+            "roster_id": rid, "team": data.team_name(rid), "player_id": pid,
+            "name": info["name"], "pos": info["pos"], "nfl_team": info["team"],
+            # Body part from the injury report if there was one, else IR / PUP
+            "injury": next((x for x in labels if x not in ("IR", "PUP", "NFI")),
+                           labels[0] if labels else None),
+            "hurt_week": s["hurt_week"], "first_missed": weeks[0], "last_missed": weeks[-1],
+            "games": len(weeks), "ongoing": s["ongoing"],
+            "left_week": left[0] if left else None,
+            "avg": float(values.get(pid, 0.0)),
+            "pts_lost": sum(lost.get((w, rid, pid), 0.0) for w in weeks),
+        })
+    return (pd.DataFrame(stint_rows, columns=STINT_COLUMNS),
+            pd.DataFrame(week_rows, columns=INJURY_WEEK_COLUMNS))
+
+
+def injury_summary(stints: pd.DataFrame, weekly: pd.DataFrame) -> pd.DataFrame:
+    """Per team: injuries, games missed, players still out and lineup points lost."""
+    df = weekly.groupby(["roster_id", "team"]).agg(
+        pts_lost=("impact", "sum"), worst_week=("impact", "max")).reset_index()
+    g = stints.groupby("roster_id")
+    df["injuries"] = df.roster_id.map(g.size()).fillna(0).astype(int)
+    df["games"] = df.roster_id.map(g.games.sum()).fillna(0).astype(int)
+    df["still_out"] = df.roster_id.map(g.ongoing.sum()).fillna(0).astype(int)
+    return df.sort_values(["pts_lost", "games"], ascending=False).reset_index(drop=True)
+
+
 # ---------------------------------------------------------------- divisions
 
 def division_team_weeks(data: LeagueData) -> pd.DataFrame:

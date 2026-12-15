@@ -3,7 +3,7 @@ import os
 import streamlit as st
 
 import sleeper.theme  # noqa: F401  (registers the plotly template)
-from sleeper import api, private
+from sleeper import api, injuries, private
 from sleeper.model import load_league
 
 st.set_page_config(page_title="Sleeper League Dashboard", page_icon="🏈", layout="wide")
@@ -56,7 +56,8 @@ with st.sidebar:
     if st.button("Refresh data", width="stretch"):
         # Keep the 24h player database cache; Sleeper asks not to refetch it often
         for fn in (load_league, api.nfl_state, api.league, api.users, api.rosters,
-                   api.matchups_many, api.weekly_stats, api.projections, api.fantasypros):
+                   api.matchups_many, api.weekly_stats, api.projections, api.fantasypros,
+                   injuries.availability):
             fn.clear()
         st.rerun()
     private.unlock_widget()
@@ -68,5 +69,6 @@ pages = [
     *([st.Page("views/divisions.py", title="Divisions", icon="🧭")] if data.divisions else []),
     st.Page("views/players.py", title="Players", icon="🏃"),
     st.Page("views/bye_luck.py", title="Bye luck", icon="🍀"),
+    st.Page("views/injuries.py", title="Injury luck", icon="🩹"),
 ]
 st.navigation(pages).run()

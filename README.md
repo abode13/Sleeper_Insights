@@ -1,8 +1,8 @@
 # Sleeper League Dashboard
 
-A Streamlit dashboard for a Sleeper fantasy football league. It shows standings (H2H, median and all-play records, luck), weekly scores, team pages, player stats and **bye luck**: the points that you and your opponents lost to NFL byes, for the weeks played and for the rest of the season.
+A Streamlit dashboard for a Sleeper fantasy football league. It shows standings (H2H, median and all-play records, luck), weekly scores, team pages, player stats and **bye luck**: the points that you and your opponents lost to NFL byes, for the weeks played and for the rest of the season. **Injury luck** does the same for injuries: how many players got hurt while on each team, the games they missed (also after being dropped) and the lineup points that cost.
 
-Data comes from the public [Sleeper API](https://docs.sleeper.com/) and NFL bye weeks from [nflverse](https://github.com/nflverse/nfldata). Neither needs a login or API key.
+Data comes from the public [Sleeper API](https://docs.sleeper.com/); NFL bye weeks and injury history come from [nflverse](https://github.com/nflverse/nflverse-data). Neither needs a login or API key.
 
 ## Run locally
 
@@ -50,6 +50,7 @@ FANTASYPROS_API_KEY = "…"   # optional, see below
 - `sleeper/api.py`: Sleeper API calls (cached for 15 min; the player database for 24 h)
 - `sleeper/schedule.py`: NFL bye weeks from the nflverse schedule
 - `sleeper/model.py`: builds the DataFrames (teams, team-weeks, player-weeks, schedule)
-- `sleeper/stats.py`: standings, all-play, best possible lineup, player stats, bye luck
+- `sleeper/injuries.py`: weekly injury history from nflverse (roster status and injury reports)
+- `sleeper/stats.py`: standings, all-play, best possible lineup, player stats, bye luck, injury luck
 - `sleeper/private.py`, `sleeper/projections.py`: password unlock; Sleeper and FantasyPros projections
 - `views/`: one file per dashboard page (not named `pages/`, which Streamlit would treat as its legacy page list)
