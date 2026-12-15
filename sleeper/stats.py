@@ -464,8 +464,10 @@ def injury_luck(data: LeagueData, avail: pd.DataFrame,
 
     Points lost per team-week = best lineup if the charged players had been healthy − best
     lineup without them. Everyone is valued at his season average of actual points per
-    game played (no projections). Both lineups draw from the roster players who actually
-    played that week plus replacement-level waiver pickups (as in `bye_luck`).
+    game played (no projections), leaving out the games he got hurt in (the last game
+    before each absence): he often left those early, which would understate him, most of
+    all after an early season-ending injury. Both lineups draw from the roster players who
+    actually played that week plus replacement-level waiver pickups (as in `bye_luck`).
 
     Without nflverse data for a player, every missed game counts as an injury.
 
@@ -525,6 +527,7 @@ def injury_luck(data: LeagueData, avail: pd.DataFrame,
 
     # -- stints ------------------------------------------------------------------------
     stints = []  # dicts: pid, rid, hurt_week, weeks (missed, with a fantasy matchup), ongoing
+    hurt_games = set()  # (player_id, week) of the last game before every absence
     for pid in rostered:
         run, last_played = None, None
         for week in list(range(1, last_week + 1)) + [None]:
@@ -536,6 +539,8 @@ def injury_luck(data: LeagueData, avail: pd.DataFrame,
                 run["weeks"].append(week)
             elif s in ("played", "healthy", "end"):  # byes neither count nor end it
                 if run:
+                    if run["hurt_week"]:
+                        hurt_games.add((pid, run["hurt_week"]))
                     rid = (owner.get((run["hurt_week"], pid)) if run["hurt_week"]
                            else preseason_owner(pid, run["weeks"][0]))
                     weeks = [w for w in run["weeks"] if (w, rid) in data.week_rosters]
@@ -548,6 +553,11 @@ def injury_luck(data: LeagueData, avail: pd.DataFrame,
 
     # -- lineup points lost ------------------------------------------------------------
     values = player_values(data)
+    if hurt_games:
+        # Average without the games he got hurt in; if that was his only game, keep it
+        done = ps[ps.week < data.current_week]
+        hurt = pd.MultiIndex.from_arrays([done.player_id, done.week]).isin(list(hurt_games))
+        values = done[~hurt].groupby("player_id").points.mean().combine_first(values)
     slots = starting_slots(data)
     repl = replacement_values(data, values)
     waiver = [(f"waiver:{pos}:{i}", [pos], v) for pos, v in repl.items()

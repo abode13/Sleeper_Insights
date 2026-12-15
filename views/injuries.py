@@ -27,7 +27,9 @@ with st.expander("How points lost are calculated"):
         "2. Take the rest of that week's roster, but only the players who **actually played** "
         "(nobody on bye, hurt or inactive), plus waiver pickups at replacement level.\n"
         "3. Value every player at his **season average of real points per game played** in "
-        "this league's scoring. No projections are used, and not the points of that one week.\n"
+        "this league's scoring. No projections are used, and not the points of that one "
+        "week. The game a player got hurt in (his last game before each absence) is left out "
+        "of his average, because he often left it early.\n"
         "4. Build the best lineup from step 2 **plus** the injured players, and the best "
         "lineup from step 2 alone. The difference is the points lost.\n\n"
         "So the loss is the gap between the injured player and whoever takes his lineup "
@@ -183,7 +185,8 @@ st.dataframe(
             "Status", help="\"Off roster\" = dropped or traded that week; the injury still "
                            "counts for this team"),
         "avg": st.column_config.NumberColumn("Avg pts", format="%.1f",
-                                             help="Season average per game played"),
+                                             help="Season average per game played, without "
+                                                  "the games he got hurt in"),
         "pts_lost": st.column_config.NumberColumn(
             "Pts lost", format="%.1f",
             help="Lineup points lost if only this player had been missing. With several "
